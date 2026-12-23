@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VE & VEPL Payroll</title>
+<style>
+body{font:16px system-ui,sans-serif;margin:0;background:#f3f6f5;color:#15302b}
+header{background:#0f5c4d;color:#fff;padding:12px 16px}
+main{padding:16px;max-width:1100px;margin:auto}
+input,select,button{font:inherit;padding:8px;border:1px solid #9bb3ad;border-radius:4px}
+button{background:#0f5c4d;color:#fff;cursor:pointer}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.on{background:#e8a317;color:#000}
+.box{overflow-x:auto;background:#fff;margin:12px 0}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #dde7e4;padding:8px;text-align:left;white-space:nowrap}
+td input{width:80px}
+#slip{display:none;padding:24px}
+@media print{body>*:not(#slip){display:none}#slip{display:block}}
+</style>
+<header><b>Vishal Enterprise &amp; Vrishal Engineering — Payroll</b></header>
+<main id="app"></main><div id="slip"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const $=s=>document.querySelector(s), app=$('#app');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+let tab='Employees',month=new Date().toISOString().slice(0,7),co='VE',emps=[],att={},saved={},cfg,edit=null;
+const ok=r=>{if(r.error){alert(r.error.message);throw r.error}return r.data};
+
+async function start(){
+  const {data:{session}}=await db.auth.getSession();
+  if(!session){
+    app.innerHTML=`<h2>Sign in</h2><input id="em" type="email" placeholder="Email"> <input id="pw" type="password" placeholder="Password"> <button id="go">Sign in</button>`;
+    $('#go').onclick=async()=>{ok(await db.auth.signInWithPassword({email:$('#em').value,password:$('#pw').value}));start()};
+    return;
+  }
+  load();
+}
+async function load(){
+  cfg=ok(await db.from('settings').select().maybeSingle());
+  if(!cfg){app.innerHTML='<p>This login has no access yet. Ask the admin to add it.</p>';return}
+  emps=ok(await db.from('employees').select().order('name'));
+  att=Object.fromEntries(ok(await db.from('attendance').select().eq('month',month)).map(a=>[a.employee_id,a]));
+  saved=Object.fromEntries(ok(await db.from('payroll').select().eq('month',month)).map(p=>[p.employee_id,p.data]));
+  draw();
+}
+const dim=()=>new Date(+month.slice(0,4),+month.slice(5),0).getDate();
+function calc(e){
+  if(saved[e.id])return saved[e.id];
+  const a=att[e.id];if(!a||a.days>dim())return null;
+  const part=v=>Math.round(v*a.days/dim());
+  const basic=part(e.basic),hra=part(e.hra),allow=part(e.allowance),ot=+a.ot,gross=basic+hra+allow+ot;
+  const pf=Math.round(Math.min(basic,cfg.pf_ceiling)*cfg.pf_rate/100);
+  const esic=+e.basic+ +e.hra+ +e.allowance<=cfg.esic_ceiling?Math.ceil(gross*cfg.esic_rate/100):0;
+  const pt=gross>cfg.pt_above?+cfg.pt_amount:0;
+  const advance=+a.advance,deductions=pf+esic+pt+advance;
+  return {name:e.name,company:e.company,site:e.site,designation:e.designation,uan:e.uan,bank:e.bank_account,ifsc:e.ifsc,days:+a.days,basic,hra,allow,ot,gross,pf,esic,pt,advance,deductions,net:gross-deductions};
+}
+const fields=[['name','Full name'],['site','Site (HO, Dahej…)'],['designation','Designation'],['basic','Basic per month'],['hra','HRA'],['allowance','Other allowances'],['uan','UAN'],['bank_account','Bank account'],['ifsc','IFSC']];
+function draw(){
+  const list=emps.filter(e=>e.company===co&&(e.active||att[e.id]||saved[e.id]));
+  let h=`<nav>${['Employees','Attendance','Salary'].map(t=>`<button data-t="${t}" class="${t===tab?'on':''}">${t}</button>`).join('')}
+  <select id="co">${['VE','VEPL'].map(c=>`<option ${c===co?'selected':''}>${c}</option>`).join('')}</select>
+  <input id="mo" type="month" value="${month}"><button id="out">Sign out</button></nav>`;
+  const table=(head,rows)=>`<div class="box"><table><tr>${head.map(x=>`<th>${x}`).join('')}</tr>${rows||'<tr><td colspan="9">No employees yet. Add one in the Employees tab.</td></tr>'}</table></div>`;
+  if(tab==='Employees'){
+    const v=edit||{};
+    h+=`<h3>${edit?'Edit':'Add'} employee (${co})</h3>${fields.map(([k,l])=>`<input id="f_${k}" placeholder="${l}" aria-label="${l}" value="${esc(v[k])}"> `).join('')}<button id="save">Save employee</button>`;
+    h+=table(['ID','Name','Site','Designation','Basic',''],list.map(e=>`<tr><td>${e.id}<td>${esc(e.name)}<td>${esc(e.site)}<td>${esc(e.designation)}<td>${e.basic}<td><button data-e="${e.id}">Edit</button> ${e.active?`<button data-x="${e.id}">Mark exited</button>`:'Exited'}`).join(''));
+  }else if(tab==='Attendance'){
+    h+=`<p>Enter payable days (out of ${dim()}), OT amount and advance recovery.</p>`;
+    h+=table(['Name','Site','Days','OT ₹','Advance ₹'],list.map(e=>{const a=att[e.id]||{},d=saved[e.id]?'disabled':'';return `<tr data-a="${e.id}"><td>${esc(e.name)}<td>${esc(e.site)}<td><input type="number" min="0" max="${dim()}" step="0.5" value="${a.days??''}" ${d}><td><input type="number" min="0" value="${a.ot??0}" ${d}><td><input type="number" min="0" value="${a.advance??0}" ${d}>`}).join(''));
+    h+=`<button id="sa">Save attendance</button>`;
+  }else{
+    h+=table(['Name','Days','Gross','PF','ESIC','PT','Advance','Net pay',''],list.map(e=>{const p=calc(e);return p?`<tr><td>${esc(p.name)}<td>${p.days}<td>${p.gross}<td>${p.pf}<td>${p.esic}<td>${p.pt}<td>${p.advance}<td><b>${p.net}</b><td>${saved[e.id]?`<button data-s="${e.id}">Payslip</button>`:'Draft'}`:`<tr><td>${esc(e.name)}<td colspan="8">Attendance missing`}).join(''));
+    h+=`<button id="lock">Approve and lock salary</button> <button id="csv">Download bank sheet</button>`;
+  }
+  app.innerHTML=h;
+  app.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{tab=b.dataset.t;draw()});
+  $('#co').onchange=x=>{co=x.target.value;edit=null;draw()};
+  $('#mo').onchange=x=>{if(x.target.value){month=x.target.value;load()}};
+  $('#out').onclick=async()=>{await db.auth.signOut();location.reload()};
+  app.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>{edit=emps.find(e=>e.id==b.dataset.e);draw()});
+  app.querySelectorAll('[data-x]').forEach(b=>b.onclick=async()=>{if(confirm('Mark this employee as exited?')){ok(await db.from('employees').update({active:false}).eq('id',b.dataset.x));load()}});
+  app.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>slip(b.dataset.s));
+  if($('#save'))$('#save').onclick=async()=>{
+    const r={company:co};fields.forEach(([k])=>r[k]=$('#f_'+k).value.trim()||null);
+    r.hra??=0;r.allowance??=0;
+    if(!r.name||!r.site||r.basic===null)return alert('Name, site and basic are required.');
+    const q=db.from('employees');ok(await(edit?q.update(r).eq('id',edit.id):q.insert(r)));edit=null;load()};
+  if($('#sa'))$('#sa').onclick=async()=>{
+    const rows=[...app.querySelectorAll('[data-a]')].map(tr=>{const [d,o,a]=[...tr.querySelectorAll('input')];return d.disabled||d.value===''?null:{employee_id:+tr.dataset.a,month,days:+d.value,ot:+o.value,advance:+a.value}}).filter(Boolean);
+    if(rows.some(r=>r.days<0||r.days>dim()))return alert('Days must be between 0 and '+dim());
+    if(rows.length)ok(await db.from('attendance').upsert(rows));await load();alert('Attendance saved.')};
+  if($('#lock'))$('#lock').onclick=async()=>{
+    const rows=list.filter(e=>!saved[e.id]).map(e=>({employee_id:e.id,month,data:calc(e)}));
+    if(!rows.length)return alert('Nothing new to lock.');
+    if(rows.some(r=>!r.data||r.data.net<0))return alert('Fill all attendance and check that no net pay is below zero.');
+    if(confirm(`Lock salary for ${rows.length} employees? It cannot be edited after this.`)){ok(await db.from('payroll').insert(rows));load()}};
+  if($('#csv'))$('#csv').onclick=()=>{
+    const cell=v=>'"'+String(v??'').replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+    const rows=list.filter(e=>saved[e.id]).map(e=>{const p=saved[e.id];return [p.name,p.bank,p.ifsc,p.net]});
+    if(!rows.length)return alert('Lock the salary first.');
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([[['Name','Account','IFSC','Amount'],...rows].map(r=>r.map(cell).join(',')).join('\n')]));a.download=`salary-${co}-${month}.csv`;a.click()};
+}
+function slip(id){
+  const p=saved[id],row=(a,b)=>`<tr><td>${a}<td>${esc(b)}`;
+  $('#slip').innerHTML=`<h2>${p.company==='VE'?'Vishal Enterprise':'Vrishal Engineering Private Limited'}</h2><h3>Payslip ${month}</h3><table>${[['Employee',p.name+' ('+id+')'],['Designation',p.designation],['Site',p.site],['UAN',p.uan],['Bank account',p.bank?'XXXX'+p.bank.slice(-4):''],['Payable days',p.days],['Basic',p.basic],['HRA',p.hra],['Allowances',p.allow],['Overtime',p.ot],['Gross salary',p.gross],['PF',p.pf],['ESIC',p.esic],['Professional tax',p.pt],['Advance',p.advance],['Total deductions',p.deductions],['Net pay',p.net]].map(x=>row(...x)).join('')}</table><p style="margin-top:60px">Authorised signatory</p>`;
+  print();
+}
+start();
+</script>
